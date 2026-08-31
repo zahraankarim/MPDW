@@ -1,0 +1,63 @@
+```{r}
+library(readxl)
+library(forecast)
+library(TTR)
+library(Metrics)
+```
+
+```{r}
+data_sheet <- read_excel("C:/Users/syaf/AppData/Local/Packages/5319275A.WhatsAppDesktop_cv1g1gvanyjgm/LocalState/sessions/0A866A42B3D7FC1ECF9A72A3F119F4A25C796541/transfers/2026-35/Data Suhu Rata-Rata Harian Malaysia.xlsx", sheet = "Zahraan")
+
+# Ambil kolom suhu (Kolom B / Kolom ke-2) & Konversi Koma ke Titik
+suhu_raw <- data_sheet[[2]]
+y_sub <- as.numeric(gsub(",", ".", suhu_raw))
+
+# Bagi 240 data menjadi 192 Training (80%) dan 48 Testing (20%)
+n_train <- 80
+y_train <- head(y_sub, n_train)
+y_test  <- tail(y_sub, length(y_sub) - n_train)
+
+head(data_sheet)
+```
+```{r}
+# Single Exponential Smoothing (SES)
+ses_model <- ses(ts(y_train), h = length(y_test))
+ses_pred  <- ses_model$mean
+
+# Double Exponential Smoothing (DES)
+des_model <- holt(ts(y_train), h = length(y_test))
+des_pred  <- des_model$mean
+
+# Holt-Winters
+hw_train <- ts(y_train, frequency = 7)   # diubah dari 24 (per jam) menjadi 7 (per minggu, karena data harian)
+hw_model <- HoltWinters(hw_train)
+hw_forecast <- forecast(hw_model, h = length(y_test))
+hw_pred  <- hw_forecast$mean
+
+calc_accuracy <- function(actual, predicted, model_name) {
+  mape_val <- mape(actual, predicted) * 100
+  rmse_val <- rmse(actual, predicted)
+  mae_val  <- mae(actual, predicted)
+  
+  return(data.frame(
+    Model = model_name,
+    RMSE  = round(rmse_val, 4),
+    MAE   = round(mae_val, 4),
+    MAPE  = paste0(round(mape_val, 2), "%")
+  ))
+}
+
+# Rekapitulasi Tabel Akurasi
+rekap_akurasi <- rbind(
+  calc_accuracy(y_test, sma_pred, "Simple Moving Average (SMA)"),
+  calc_accuracy(y_test, dma_pred, "Double Moving Average (DMA)"),
+  calc_accuracy(y_test, ses_pred, "Single Exp Smoothing (SES)"),
+  calc_accuracy(y_test, des_pred, "Double Exp Smoothing (DES)"),
+  calc_accuracy(y_test, hw_pred,  "Holt-Winters (HW)")
+)
+
+cat("\n=== HASIL EVALUASI AKURASI ===\n")
+
+print(rekap_akurasi)
+```
+
