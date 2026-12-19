@@ -1,0 +1,502 @@
+---
+title: 'Tugas Pertemuan 4: Pembangkitan Proses MA(2), AR(2), dan ARMA(2,2)'
+author: "Zahraan Karim Hasan (M0401241133)"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE)
+```
+
+# Persiapan
+
+```{r}
+# install.packages("TSA")   
+library(TSA)   
+```
+
+
+
+```{r}
+n <- 300
+set.seed(1133)          # tiga digit terakhir NIM agar hasil dapat diulang
+wn <- rnorm(n)
+
+ts.plot(wn, main = "White noise", ylab = expression(e[t]))
+```
+
+Satu hal tentang tanda parameter: fungsi `arima.sim()` dan `ARMAacf()` di R memakai bentuk MA dengan tanda **plus**, yaitu $Y_t = e_t + \theta_1 e_{t-1} + \theta_2 e_{t-2}$. Buku Cryer & Chan (2008), yang menjadi dasar package `TSA`, memakai tanda **minus**. Agar konsisten, seluruh pembangkitan dan perhitungan teoritis di tugas ini memakai bentuk tanda plus seperti di R.
+
+# Proses MA(2)
+
+Model yang dibangkitkan:
+
+$$
+Y_t = e_t + 0.4\,e_{t-1} + 0.6\,e_{t-2}
+$$
+
+```{r}
+theta1 <- 0.4
+theta2 <- 0.6
+```
+
+## Pembangkitan Data
+
+### Manual
+
+Dua nilai pertama dihitung dari *white noise* yang tersedia. Pada $t = 1$ belum ada $e_{t-1}$, dan pada $t = 2$ belum ada $e_{t-2}$.
+
+```{r}
+ma <- numeric(n)
+ma[1] <- wn[1]
+ma[2] <- wn[2] + theta1 * wn[1]
+for (i in 3:n) {
+  ma[i] <- wn[i] + theta1 * wn[i - 1] + theta2 * wn[i - 2]
+}
+head(ma, 10)
+```
+
+### Dengan `arima.sim()`
+
+```{r}
+set.seed(1133)
+ma.sim <- arima.sim(list(order = c(0, 0, 2), ma = c(theta1, theta2)), n = n)
+head(ma.sim, 10)
+```
+
+Hasil `arima.sim()` tidak akan sama persis dengan hasil manual, karena fungsi ini membangkitkan *white noise*-nya sendiri dan membuang sejumlah nilai awal (*burn-in*). Yang perlu sama adalah sifat-sifat prosesnya, bukan angka per observasinya.
+
+## Plot Time Series, ACF, PACF, dan EACF
+
+### Plot Time Series
+
+```{r, fig.width=10, fig.height=4}
+par(mfrow = c(1, 2))
+ts.plot(ma, main = "MA(2) manual", ylab = expression(Y[t]))
+abline(h = 0, lty = 2, col = "red")
+ts.plot(ma.sim, main = "MA(2) arima.sim", ylab = expression(Y[t]))
+abline(h = 0, lty = 2, col = "red")
+par(mfrow = c(1, 1))
+```
+
+Kedua deret bergerak naik-turun di sekitar nol dengan lebar sebaran yang relatif sama dari awal hingga akhir. Tidak terlihat tren maupun perubahan ragam, sehingga data **stasioner dalam rataan dan ragam**.
+
+Secara teoritis hal ini memang dijamin. Proses MA berordo hingga selalu stasioner untuk nilai $\theta$ berapa pun, karena $E(Y_t) = 0$ dan $\text{Var}(Y_t) = \sigma^2(1 + \theta_1^2 + \theta_2^2)$ tidak bergantung pada $t$.
+
+### Plot ACF
+
+```{r, fig.width=10, fig.height=4}
+par(mfrow = c(1, 2))
+acf(ma, lag.max = 20, main = "ACF MA(2) manual")
+acf(ma.sim, lag.max = 20, main = "ACF MA(2) arima.sim")
+par(mfrow = c(1, 1))
+```
+
+ACF signifikan pada lag 1 dan 2, lalu **terpotong (*cuts off*) setelah lag 2**. Pola ini merupakan ciri khas proses MA(2).
+
+### Plot PACF
+
+```{r, fig.width=10, fig.height=4}
+par(mfrow = c(1, 2))
+pacf(ma, lag.max = 20, main = "PACF MA(2) manual")
+pacf(ma.sim, lag.max = 20, main = "PACF MA(2) arima.sim")
+par(mfrow = c(1, 1))
+```
+
+PACF tidak terpotong tajam, melainkan **menurun perlahan (*tails off*)** dengan nilai yang berganti tanda. Pola ini sesuai dengan teori untuk proses MA.
+
+### Plot EACF
+
+```{r}
+eacf(ma)
+eacf(ma.sim)
+```
+
+Cara membaca tabel EACF: carilah segitiga yang berisi tanda `o` (tidak signifikan), lalu lihat baris (ordo AR) dan kolom (ordo MA) tempat titik sudut kiri atas segitiga itu berada. Untuk proses MA(2), segitiga `o` diharapkan dimulai pada **AR(0) dan MA(2)**.
+
+*(Sesuaikan kalimat ini dengan tabel EACF yang muncul setelah knit.)*
+
+## Scatterplot Antar Lag
+
+```{r}
+# Y_t dan Y_{t-k} untuk k = 1, 2, 3
+yt1_ma <- ma[-1];        ylag1_ma <- ma[-n]
+yt2_ma <- ma[-(1:2)];    ylag2_ma <- ma[-((n - 1):n)]
+yt3_ma <- ma[-(1:3)];    ylag3_ma <- ma[-((n - 2):n)]
+```
+
+```{r, fig.width=10, fig.height=3.6}
+par(mfrow = c(1, 3))
+plot(ylag1_ma, yt1_ma, xlab = expression(Y[t-1]), ylab = expression(Y[t]),
+     main = "Yt vs Yt-1", pch = 20, col = "steelblue")
+plot(ylag2_ma, yt2_ma, xlab = expression(Y[t-2]), ylab = expression(Y[t]),
+     main = "Yt vs Yt-2", pch = 20, col = "steelblue")
+plot(ylag3_ma, yt3_ma, xlab = expression(Y[t-3]), ylab = expression(Y[t]),
+     main = "Yt vs Yt-3", pch = 20, col = "steelblue")
+par(mfrow = c(1, 1))
+```
+
+Titik-titik pada lag 1 dan lag 2 membentuk pola naik, yang menandakan hubungan positif. Pada lag 3, titik-titik menyebar tanpa arah yang jelas, yang menandakan $Y_t$ dan $Y_{t-3}$ hampir tidak berhubungan.
+
+## Autokorelasi: Data Bangkitan vs Teoritis
+
+Autokorelasi teoritis MA(2) diturunkan dari $\gamma_k = \text{Cov}(Y_t, Y_{t-k})$. Karena $e_t$ saling bebas, hanya suku-suku dengan indeks waktu yang sama yang tersisa. Hasilnya:
+
+$$
+\rho_1 = \frac{\theta_1 + \theta_1\theta_2}{1 + \theta_1^2 + \theta_2^2}
+= \frac{0.4 + 0.24}{1.52} = 0.4211, \qquad
+\rho_2 = \frac{\theta_2}{1 + \theta_1^2 + \theta_2^2} = \frac{0.6}{1.52} = 0.3947,
+$$
+
+$$
+\rho_k = 0 \quad \text{untuk } k \ge 3.
+$$
+
+```{r}
+den_ma <- 1 + theta1^2 + theta2^2
+teori_ma <- c(lag1 = (theta1 + theta1 * theta2) / den_ma,
+              lag2 = theta2 / den_ma,
+              lag3 = 0)
+
+bangkitan_ma <- c(lag1 = cor(yt1_ma, ylag1_ma),
+                  lag2 = cor(yt2_ma, ylag2_ma),
+                  lag3 = cor(yt3_ma, ylag3_ma))
+
+hasil_ma <- rbind("Data bangkitan" = bangkitan_ma,
+                  "Teoritis (rumus)" = teori_ma,
+                  "Teoritis (ARMAacf)" = ARMAacf(ma = c(theta1, theta2), lag.max = 3)[-1])
+round(hasil_ma, 4)
+```
+
+Autokorelasi data bangkitan pada lag 1 sebesar `r round(bangkitan_ma[1], 3)` dan pada lag 2 sebesar `r round(bangkitan_ma[2], 3)`, keduanya dekat dengan nilai teoritisnya (0,421 dan 0,395). Pada lag 3, nilai data bangkitan sebesar `r round(bangkitan_ma[3], 3)`, mendekati nilai teoritis nol. Selisih yang ada wajar, karena autokorelasi sampel dihitung dari satu realisasi terbatas berukuran 300, sedangkan nilai teoritis berlaku untuk populasinya. Hasil rumus juga sama persis dengan `ARMAacf()`, sehingga penurunannya terkonfirmasi.
+
+# Proses AR(2)
+
+Model yang dibangkitkan:
+
+$$
+Y_t = 0.5\,Y_{t-1} + 0.2\,Y_{t-2} + e_t
+$$
+
+```{r}
+phi1 <- 0.5
+phi2 <- 0.2
+```
+
+## Pembangkitan Data
+
+### Manual
+
+```{r}
+ar <- numeric(n)
+ar[1] <- wn[1]
+ar[2] <- phi1 * ar[1] + wn[2]
+for (i in 3:n) {
+  ar[i] <- phi1 * ar[i - 1] + phi2 * ar[i - 2] + wn[i]
+}
+head(ar, 10)
+```
+
+### Dengan `arima.sim()`
+
+```{r}
+set.seed(1133)
+ar.sim <- arima.sim(list(order = c(2, 0, 0), ar = c(phi1, phi2)), n = n)
+head(ar.sim, 10)
+```
+
+## Plot Time Series, ACF, PACF, dan EACF
+
+### Plot Time Series
+
+```{r, fig.width=10, fig.height=4}
+par(mfrow = c(1, 2))
+ts.plot(ar, main = "AR(2) manual", ylab = expression(Y[t]))
+abline(h = 0, lty = 2, col = "red")
+ts.plot(ar.sim, main = "AR(2) arima.sim", ylab = expression(Y[t]))
+abline(h = 0, lty = 2, col = "red")
+par(mfrow = c(1, 1))
+```
+
+Deret AR(2) tampak lebih "mulus" dibanding MA(2). Nilai yang tinggi cenderung diikuti nilai yang tinggi, karena setiap $Y_t$ membawa sebagian nilai $Y_{t-1}$ dan $Y_{t-2}$. Meski begitu, deret tetap kembali ke sekitar nol dan tidak menunjukkan tren, sehingga secara visual data **stasioner**.
+
+Berbeda dengan MA, kestasioneran AR tidak otomatis terjamin. Proses AR(2) stasioner jika semua akar persamaan karakteristik $1 - \phi_1 B - \phi_2 B^2 = 0$ berada di luar lingkaran satuan ($|B| > 1$). Syarat ini setara dengan tiga ketaksamaan berikut (Cryer & Chan, 2008, Bab 4):
+
+$$
+\phi_1 + \phi_2 < 1, \qquad \phi_2 - \phi_1 < 1, \qquad |\phi_2| < 1.
+$$
+
+```{r}
+akar_ar <- polyroot(c(1, -phi1, -phi2))   # akar 1 - 0.5B - 0.2B^2
+data.frame(akar = round(akar_ar, 4), modulus = round(Mod(akar_ar), 4))
+
+c("phi1 + phi2 < 1" = phi1 + phi2 < 1,
+  "phi2 - phi1 < 1" = phi2 - phi1 < 1,
+  "|phi2| < 1"      = abs(phi2) < 1)
+```
+
+Kedua akar memiliki modulus lebih dari 1, dan ketiga syarat terpenuhi ($0.7 < 1$, $-0.3 < 1$, dan $0.2 < 1$). Jadi proses AR(2) ini **stasioner secara teoritis**, sejalan dengan yang terlihat pada plot.
+
+### Plot ACF
+
+```{r, fig.width=10, fig.height=4}
+par(mfrow = c(1, 2))
+acf(ar, lag.max = 20, main = "ACF AR(2) manual")
+acf(ar.sim, lag.max = 20, main = "ACF AR(2) arima.sim")
+par(mfrow = c(1, 1))
+```
+
+ACF **menurun perlahan (*tails off*)** secara eksponensial dan tidak terpotong pada lag tertentu. Pola ini sesuai dengan ciri proses AR.
+
+### Plot PACF
+
+```{r, fig.width=10, fig.height=4}
+par(mfrow = c(1, 2))
+pacf(ar, lag.max = 20, main = "PACF AR(2) manual")
+pacf(ar.sim, lag.max = 20, main = "PACF AR(2) arima.sim")
+par(mfrow = c(1, 1))
+```
+
+PACF secara teoritis **terpotong setelah lag 2**. Perlu dicatat, nilai PACF teoritis pada lag 2 sama dengan $\phi_2 = 0.2$, yang tidak jauh dari batas signifikansi $\pm 1.96/\sqrt{300} \approx \pm 0.113$. Karena itu, pada sampel tertentu batang PACF lag 2 bisa saja tampak tidak signifikan, sehingga pola datanya lebih mirip AR(1).
+
+### Plot EACF
+
+```{r}
+eacf(ar)
+eacf(ar.sim)
+```
+
+Untuk proses AR(2), segitiga `o` diharapkan dimulai pada **AR(2) dan MA(0)**. Seperti pada PACF, nilai $\phi_2$ yang kecil membuat EACF kadang menunjuk ordo yang lebih rendah, misalnya AR(1). Kalau hal ini terjadi, itu bukan kesalahan pembangkitan, melainkan keterbatasan identifikasi ordo dari sampel berukuran 300.
+
+*(Sesuaikan kalimat ini dengan tabel EACF yang muncul setelah knit.)*
+
+## Scatterplot Antar Lag
+
+```{r}
+yt1_ar <- ar[-1];        ylag1_ar <- ar[-n]
+yt2_ar <- ar[-(1:2)];    ylag2_ar <- ar[-((n - 1):n)]
+yt3_ar <- ar[-(1:3)];    ylag3_ar <- ar[-((n - 2):n)]
+```
+
+```{r, fig.width=10, fig.height=3.6}
+par(mfrow = c(1, 3))
+plot(ylag1_ar, yt1_ar, xlab = expression(Y[t-1]), ylab = expression(Y[t]),
+     main = "Yt vs Yt-1", pch = 20, col = "darkgreen")
+plot(ylag2_ar, yt2_ar, xlab = expression(Y[t-2]), ylab = expression(Y[t]),
+     main = "Yt vs Yt-2", pch = 20, col = "darkgreen")
+plot(ylag3_ar, yt3_ar, xlab = expression(Y[t-3]), ylab = expression(Y[t]),
+     main = "Yt vs Yt-3", pch = 20, col = "darkgreen")
+par(mfrow = c(1, 1))
+```
+
+Ketiga scatterplot menunjukkan hubungan positif. Pola naiknya makin melebar dari lag 1 ke lag 3, yang berarti hubungannya makin lemah. Berbeda dengan MA(2), pada AR(2) hubungan dengan lag 3 masih ada.
+
+## Autokorelasi: Data Bangkitan vs Teoritis
+
+Autokorelasi teoritis AR(2) diperoleh dari persamaan Yule-Walker. Kedua ruas model dikalikan dengan $Y_{t-k}$, diambil nilai harapannya, lalu dibagi $\gamma_0$, sehingga diperoleh $\rho_k = \phi_1 \rho_{k-1} + \phi_2 \rho_{k-2}$ untuk $k \ge 1$, dengan $\rho_0 = 1$ dan $\rho_{-1} = \rho_1$:
+
+$$
+\rho_1 = \frac{\phi_1}{1 - \phi_2} = \frac{0.5}{0.8} = 0.625,
+$$
+
+$$
+\rho_2 = \phi_1\rho_1 + \phi_2 = 0.5(0.625) + 0.2 = 0.5125,
+$$
+
+$$
+\rho_3 = \phi_1\rho_2 + \phi_2\rho_1 = 0.5(0.5125) + 0.2(0.625) = 0.38125.
+$$
+
+```{r}
+rho1_ar <- phi1 / (1 - phi2)
+rho2_ar <- phi1 * rho1_ar + phi2
+rho3_ar <- phi1 * rho2_ar + phi2 * rho1_ar
+teori_ar <- c(lag1 = rho1_ar, lag2 = rho2_ar, lag3 = rho3_ar)
+
+bangkitan_ar <- c(lag1 = cor(yt1_ar, ylag1_ar),
+                  lag2 = cor(yt2_ar, ylag2_ar),
+                  lag3 = cor(yt3_ar, ylag3_ar))
+
+hasil_ar <- rbind("Data bangkitan" = bangkitan_ar,
+                  "Teoritis (Yule-Walker)" = teori_ar,
+                  "Teoritis (ARMAacf)" = ARMAacf(ar = c(phi1, phi2), lag.max = 3)[-1])
+round(hasil_ar, 4)
+```
+
+Autokorelasi data bangkitan (`r round(bangkitan_ar[1], 3)`, `r round(bangkitan_ar[2], 3)`, dan `r round(bangkitan_ar[3], 3)` untuk lag 1–3) mengikuti pola teoritis yang menurun bertahap (0,625; 0,513; 0,381). Pola ini berbeda dari MA(2), yang autokorelasinya langsung menjadi nol setelah lag 2.
+
+# Proses ARMA(2,2)
+
+Model yang dibangkitkan:
+
+$$
+Y_t = 0.5\,Y_{t-1} + 0.2\,Y_{t-2} + e_t + 0.4\,e_{t-1} + 0.6\,e_{t-2}
+$$
+
+## Pembangkitan Data
+
+### Manual
+
+```{r}
+arma <- numeric(n)
+arma[1] <- wn[1]
+arma[2] <- phi1 * arma[1] + wn[2] + theta1 * wn[1]
+for (i in 3:n) {
+  arma[i] <- phi1 * arma[i - 1] + phi2 * arma[i - 2] +
+             wn[i] + theta1 * wn[i - 1] + theta2 * wn[i - 2]
+}
+head(arma, 10)
+```
+
+### Dengan `arima.sim()`
+
+```{r}
+set.seed(1133)
+arma.sim <- arima.sim(list(order = c(2, 0, 2), ar = c(phi1, phi2),
+                           ma = c(theta1, theta2)), n = n)
+head(arma.sim, 10)
+```
+
+## Plot Time Series, ACF, PACF, dan EACF
+
+### Plot Time Series
+
+```{r, fig.width=10, fig.height=4}
+par(mfrow = c(1, 2))
+ts.plot(arma, main = "ARMA(2,2) manual", ylab = expression(Y[t]))
+abline(h = 0, lty = 2, col = "red")
+ts.plot(arma.sim, main = "ARMA(2,2) arima.sim", ylab = expression(Y[t]))
+abline(h = 0, lty = 2, col = "red")
+par(mfrow = c(1, 1))
+```
+
+Deret ARMA(2,2) memiliki fluktuasi yang lebih lebar dan pergerakan yang lebih "bergelombang" dibanding dua proses sebelumnya, karena efek komponen AR dan MA saling menumpuk. Meski begitu, deret tetap berputar di sekitar nol tanpa tren, sehingga data **stasioner**.
+
+Kestasioneran ARMA hanya ditentukan oleh komponen AR-nya. Komponen AR di sini sama dengan proses AR(2) sebelumnya, yang sudah terbukti stasioner. Sebagai tambahan, komponen MA juga perlu diperiksa *keterbalikannya* (*invertibility*), yaitu apakah akar $1 + \theta_1 B + \theta_2 B^2 = 0$ berada di luar lingkaran satuan.
+
+```{r}
+akar_ma <- polyroot(c(1, theta1, theta2))   # akar 1 + 0.4B + 0.6B^2
+data.frame(akar = round(akar_ma, 4), modulus = round(Mod(akar_ma), 4))
+```
+
+Modulus kedua akar sebesar $1/\sqrt{0.6} \approx 1.29 > 1$, sehingga komponen MA juga *invertible*. Dengan demikian, model ARMA(2,2) ini stasioner sekaligus *invertible*.
+
+### Plot ACF
+
+```{r, fig.width=10, fig.height=4}
+par(mfrow = c(1, 2))
+acf(arma, lag.max = 20, main = "ACF ARMA(2,2) manual")
+acf(arma.sim, lag.max = 20, main = "ACF ARMA(2,2) arima.sim")
+par(mfrow = c(1, 1))
+```
+
+ACF **menurun perlahan (*tails off*)**, dengan nilai awal yang tinggi dan penurunan yang bertahap.
+
+### Plot PACF
+
+```{r, fig.width=10, fig.height=4}
+par(mfrow = c(1, 2))
+pacf(arma, lag.max = 20, main = "PACF ARMA(2,2) manual")
+pacf(arma.sim, lag.max = 20, main = "PACF ARMA(2,2) arima.sim")
+par(mfrow = c(1, 1))
+```
+
+PACF juga **tidak terpotong tajam**. Beberapa lag awal signifikan, dengan nilai yang berganti tanda sebelum mengecil. Karena ACF dan PACF sama-sama *tails off*, kedua plot ini saja tidak cukup untuk menentukan ordo p dan q. Di sinilah peran EACF.
+
+### Plot EACF
+
+```{r}
+eacf(arma)
+eacf(arma.sim)
+```
+
+Untuk proses ARMA(2,2), segitiga `o` diharapkan dimulai pada **AR(2) dan MA(2)**. Dalam praktiknya, EACF sering menunjuk model yang lebih sederhana, misalnya ARMA(1,1) atau ARMA(1,2), terutama ketika salah satu parameternya kecil (di sini $\phi_2 = 0.2$). Kalau hal ini terjadi, jelaskan sebagai keterbatasan identifikasi ordo dari sampel, bukan sebagai bukti bahwa data bukan ARMA(2,2), karena data ini kita bangkitkan sendiri dari model ARMA(2,2).
+
+*(Sesuaikan kalimat ini dengan tabel EACF yang muncul setelah knit.)*
+
+## Scatterplot Antar Lag
+
+```{r}
+yt1_arma <- arma[-1];        ylag1_arma <- arma[-n]
+yt2_arma <- arma[-(1:2)];    ylag2_arma <- arma[-((n - 1):n)]
+yt3_arma <- arma[-(1:3)];    ylag3_arma <- arma[-((n - 2):n)]
+```
+
+```{r, fig.width=10, fig.height=3.6}
+par(mfrow = c(1, 3))
+plot(ylag1_arma, yt1_arma, xlab = expression(Y[t-1]), ylab = expression(Y[t]),
+     main = "Yt vs Yt-1", pch = 20, col = "darkred")
+plot(ylag2_arma, yt2_arma, xlab = expression(Y[t-2]), ylab = expression(Y[t]),
+     main = "Yt vs Yt-2", pch = 20, col = "darkred")
+plot(ylag3_arma, yt3_arma, xlab = expression(Y[t-3]), ylab = expression(Y[t]),
+     main = "Yt vs Yt-3", pch = 20, col = "darkred")
+par(mfrow = c(1, 1))
+```
+
+Hubungan positif pada ARMA(2,2) jauh lebih rapat dibanding dua proses sebelumnya, terutama pada lag 1. Titik-titiknya hampir membentuk garis lurus. Hubungan ini melemah di lag 2 dan lag 3, tetapi masih jelas terlihat.
+
+## Autokorelasi: Data Bangkitan vs Teoritis
+
+Untuk ARMA(2,2), autokorelasi teoritis dapat dihitung lewat representasi MA tak hingga. Karena proses ini stasioner, ia dapat ditulis sebagai $Y_t = \sum_{j=0}^{\infty} \psi_j e_{t-j}$, dengan bobot $\psi_j$ yang memenuhi
+
+$$
+\psi_0 = 1, \quad \psi_1 = \phi_1 + \theta_1, \quad \psi_2 = \phi_1\psi_1 + \phi_2 + \theta_2, \quad
+\psi_j = \phi_1\psi_{j-1} + \phi_2\psi_{j-2} \;\; (j \ge 3).
+$$
+
+Dari sini,
+
+$$
+\rho_k = \frac{\sum_{j=0}^{\infty} \psi_j \psi_{j+k}}{\sum_{j=0}^{\infty} \psi_j^2}.
+$$
+
+Untuk $k > q = 2$, autokorelasi mengikuti rekursi bagian AR, yaitu $\rho_k = \phi_1\rho_{k-1} + \phi_2\rho_{k-2}$ (Cryer & Chan, 2008, Subbab 4.4).
+
+```{r}
+# Bobot psi_j, dipotong pada j = 500 (bobot menyusut ke nol secara eksponensial)
+psi <- c(1, ARMAtoMA(ar = c(phi1, phi2), ma = c(theta1, theta2), lag.max = 500))
+gamma_k <- function(k) sum(psi[1:(length(psi) - k)] * psi[(1 + k):length(psi)])
+
+teori_arma <- c(lag1 = gamma_k(1), lag2 = gamma_k(2), lag3 = gamma_k(3)) / gamma_k(0)
+
+bangkitan_arma <- c(lag1 = cor(yt1_arma, ylag1_arma),
+                    lag2 = cor(yt2_arma, ylag2_arma),
+                    lag3 = cor(yt3_arma, ylag3_arma))
+
+hasil_arma <- rbind("Data bangkitan" = bangkitan_arma,
+                    "Teoritis (bobot psi)" = teori_arma,
+                    "Teoritis (ARMAacf)" = ARMAacf(ar = c(phi1, phi2),
+                                                   ma = c(theta1, theta2),
+                                                   lag.max = 3)[-1])
+round(hasil_arma, 4)
+
+# Cek rekursi AR untuk lag 3
+phi1 * teori_arma[2] + phi2 * teori_arma[1]
+```
+
+Nilai teoritis dari bobot $\psi$ sama dengan hasil `ARMAacf()`, yaitu sekitar `r round(teori_arma[1], 3)`, `r round(teori_arma[2], 3)`, dan `r round(teori_arma[3], 3)` untuk lag 1–3. Autokorelasi data bangkitan (`r round(bangkitan_arma[1], 3)`, `r round(bangkitan_arma[2], 3)`, dan `r round(bangkitan_arma[3], 3)`) dekat dengan nilai-nilai tersebut. Baris terakhir juga mengonfirmasi bahwa $\rho_3$ memenuhi rekursi $\phi_1\rho_2 + \phi_2\rho_1$.
+
+# Kesimpulan
+
+```{r}
+ringkasan <- rbind(
+  "MA(2) - bangkitan"     = bangkitan_ma,   "MA(2) - teoritis"     = teori_ma,
+  "AR(2) - bangkitan"     = bangkitan_ar,   "AR(2) - teoritis"     = teori_ar,
+  "ARMA(2,2) - bangkitan" = bangkitan_arma, "ARMA(2,2) - teoritis" = teori_arma)
+round(ringkasan, 4)
+```
+
+| Proses | ACF | PACF | Stasioner? |
+|---|---|---|---|
+| MA(2), $\theta_1 = 0.4$, $\theta_2 = 0.6$ | *Cuts off* setelah lag 2 | *Tails off* | Ya, MA berordo hingga selalu stasioner |
+| AR(2), $\phi_1 = 0.5$, $\phi_2 = 0.2$ | *Tails off* | *Cuts off* setelah lag 2 | Ya, akar karakteristik di luar lingkaran satuan |
+| ARMA(2,2) | *Tails off* | *Tails off* | Ya, ditentukan oleh komponen AR yang stasioner |
+
+1. Ketiga proses yang dibangkitkan, baik secara manual maupun dengan `arima.sim()`, **stasioner**. Hal ini terlihat dari plot *time series* dan terbukti secara teoritis.
+2. Pola ACF dan PACF sesuai dengan teori: MA(2) dikenali dari ACF yang terpotong, AR(2) dari PACF yang terpotong, dan ARMA(2,2) dari keduanya yang sama-sama menurun perlahan.
+3. Autokorelasi data bangkitan mendekati nilai teoritisnya. Selisih kecil yang ada berasal dari keragaman sampel, karena data hanya satu realisasi berukuran 300.
+4. Ketika parameter AR bernilai kecil ($\phi_2 = 0.2$), PACF dan EACF dapat menunjuk ordo yang lebih rendah dari ordo sebenarnya. Ini menunjukkan bahwa identifikasi ordo dari plot sampel tidak selalu tepat, meskipun datanya berasal dari model yang diketahui.
+
