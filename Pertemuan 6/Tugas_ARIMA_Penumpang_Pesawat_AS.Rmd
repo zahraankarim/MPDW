@@ -1,0 +1,445 @@
+---
+title: "Pemodelan ARIMA Jumlah Penumpang Pesawat Harian di Amerika Serikat"
+author: "Zahraan Karim Hasan (M0401241133)"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  rmdformats::readthedown
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.width = 10, fig.height = 4)
+```
+
+# Pendahuluan
+
+Transportasi udara adalah salah satu urat nadi perekonomian Amerika Serikat. Pergerakan orang untuk bisnis, pariwisata, maupun urusan keluarga sebagian besar bertumpu pada jaringan bandaranya. Seiring pertumbuhan penduduk dan ekonomi, baik di dalam negeri maupun di negara-negara yang terhubung dengannya, jumlah orang yang terbang ikut bertambah. Hal ini memunculkan pertanyaan: apakah kapasitas bandara masih mampu menampung permintaan ke depan? Menjawab pertanyaan itu secara utuh membutuhkan data kapasitas, demografi, dan ekonomi yang tidak tersedia dalam tugas ini. Langkah awal yang dapat dilakukan adalah memahami pola permintaannya, lalu meramalkan jumlah penumpang beberapa waktu ke depan. Inilah tujuan analisis ARIMA pada tugas ini.
+
+Periode data juga mencakup konflik militer antara Amerika Serikat dan Iran yang dimulai pada akhir Februari 2026. Konflik ini sempat melumpuhkan penerbangan di kawasan Timur Tengah. Karena itu, analisis ini juga melihat apakah lalu lintas penumpang di bandara-bandara Amerika ikut terdampak.
+
+# Data
+
+Data yang digunakan adalah **jumlah penumpang harian yang melewati pemeriksaan keamanan (*checkpoint*) TSA** (*Transportation Security Administration*, Department of Homeland Security). Data mencakup 501 hari berturut-turut, dari 14 April 2025 sampai 27 Agustus 2026.
+
+Satu hal perlu dipahami sejak awal: angka ini adalah jumlah orang yang **diperiksa di *checkpoint* TSA**, bukan total seluruh penumpang pesawat. Penumpang internasional yang hanya transit tanpa melewati *checkpoint* lagi tidak ikut terhitung. Meski begitu, karena setiap penumpang yang berangkat dari bandara AS wajib melewati *checkpoint* TSA, angka ini lazim dipakai sebagai pendekatan (*proxy*) jumlah penumpang yang naik pesawat.
+
+```{r}
+library(readxl)    # membaca file Excel
+library(tseries)   # adf.test
+library(lmtest)    # coeftest
+library(TSA)       # eacf
+```
+
+```{r}
+data <- read_excel("C:\\Users\\ASUS\\Downloads\\Data 500 Periode MPDW (1).xlsx")
+names(data) <- c("Tanggal", "Hari", "Penumpang")
+data$Tanggal <- as.Date(data$Tanggal)
+
+# Satuan juta orang agar angka lebih mudah dibaca
+data$Juta <- data$Penumpang / 1e6
+
+str(data)
+summary(data$Juta)
+```
+
+Tidak ada nilai yang hilang, dan tanggalnya berurutan tanpa ada hari yang terlewat. Rata-rata ada sekitar `r round(mean(data$Juta), 2)` juta orang per hari yang melewati *checkpoint* TSA.
+
+```{r}
+y <- ts(data$Juta)
+```
+
+# Eksplorasi Data
+
+## Plot Time Series
+
+```{r}
+plot(data$Tanggal, data$Juta, type = "l", col = "steelblue",
+     xlab = "Tanggal", ylab = "Penumpang (juta orang)",
+     main = "Jumlah penumpang harian di checkpoint TSA")
+abline(v = as.Date("2026-02-28"), lty = 2, col = "red")
+text(as.Date("2026-02-28"), 3.05, "Konflik AS-Iran", pos = 4, col = "red", cex = 0.8)
+```
+
+Ada tiga hal yang langsung terlihat dari plot ini:
+
+1. **Pola naik-turun yang sangat rapat.** Pola ini berulang setiap minggu dan akan dibahas di bagian berikutnya.
+2. **Pola musiman tahunan.** Jumlah penumpang tinggi pada musim panas (Juni–Juli), turun pada Januari–Februari, lalu naik lagi menjelang musim panas 2026.
+3. **Beberapa titik ekstrem.** Titik terendah terjadi pada 24–26 Januari 2026, ketika badai musim dingin besar memaksa maskapai membatalkan lebih dari 11 ribu penerbangan dalam sehari. Titik ekstrem lain muncul di sekitar Thanksgiving: hari Thanksgiving sendiri sangat sepi, sedangkan hari Minggu sesudahnya menjadi salah satu hari tersibuk.
+
+## Pola Mingguan
+
+```{r}
+urutan_hari <- c("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
+data$Hari <- factor(data$Hari, levels = urutan_hari)
+
+boxplot(Juta ~ Hari, data = data, col = "lightblue",
+        ylab = "Penumpang (juta orang)", xlab = "",
+        main = "Sebaran jumlah penumpang menurut hari")
+round(tapply(data$Juta, data$Hari, mean), 3)
+```
+
+Selasa, Rabu, dan Sabtu konsisten menjadi hari paling sepi. Kamis, Jumat, Minggu, dan Senin menjadi hari paling ramai, karena pada hari-hari itulah orang berangkat atau pulang dari perjalanan akhir pekan maupun perjalanan bisnis. Selisih rata-rata hari tersibuk dan tersepi mencapai sekitar `r round(diff(range(tapply(data$Juta, data$Hari, mean))) * 1000)` ribu orang per hari. Pola mingguan ini sangat kuat, dan nantinya menjadi kunci dalam memilih model.
+
+## Pembagian Data Latih dan Uji
+
+```{r}
+n_train <- 400   # sekitar 80% data
+train <- data$Juta[1:n_train]
+test  <- data$Juta[(n_train + 1):nrow(data)]
+h     <- length(test)
+
+train.ts <- ts(train)
+test.ts  <- ts(test, start = n_train + 1)
+
+cat("Data latih :", format(data$Tanggal[1]), "s.d.", format(data$Tanggal[n_train]), "(", n_train, "hari )\n")
+cat("Data uji   :", format(data$Tanggal[n_train + 1]), "s.d.", format(data$Tanggal[nrow(data)]), "(", h, "hari )\n")
+```
+
+Model dibangun dari 400 hari pertama. Sisanya, `r h` hari, disimpan untuk menguji ketepatan ramalan.
+
+# Uji Kestasioneran
+
+## ACF Data Latih
+
+```{r}
+acf(train.ts, lag.max = 35, main = "ACF data latih")
+```
+
+ACF menurun sangat lambat dan memuncak setiap kelipatan 7 (lag 7, 14, 21, 28). Penurunan yang lambat menandakan data **tidak stasioner dalam rataan**, sedangkan puncak berulang di kelipatan 7 menegaskan adanya **pola musiman mingguan**.
+
+## Uji ADF
+
+Hipotesis uji *Augmented Dickey-Fuller*:
+
+- $H_0$: data tidak stasioner (memiliki akar unit)
+- $H_1$: data stasioner
+
+```{r}
+adf.test(train.ts)
+```
+
+Nilai-p sebesar `r round(adf.test(train.ts)$p.value, 4)` lebih besar dari 0,05, sehingga $H_0$ tidak ditolak. Data latih **belum stasioner** dan perlu didiferensiasi.
+
+## Diferensiasi Ordo Pertama
+
+```{r}
+train.diff <- diff(train.ts, differences = 1)
+
+plot(train.diff, col = "steelblue", ylab = expression(nabla * Y[t]),
+     main = "Data latih setelah diferensiasi pertama")
+abline(h = 0, lty = 2, col = "red")
+
+adf.test(train.diff)
+```
+
+Setelah diferensiasi pertama, data berfluktuasi di sekitar nol dan uji ADF menolak $H_0$ (nilai-p < 0,05). Data hasil diferensiasi sudah **stasioner**, sehingga ordo **d = 1**.
+
+# Model ARIMA Non-Musiman
+
+## Identifikasi Model
+
+```{r, fig.height=7}
+par(mfrow = c(2, 1))
+acf(train.diff, lag.max = 35, main = "ACF data diferensiasi")
+pacf(train.diff, lag.max = 35, main = "PACF data diferensiasi")
+par(mfrow = c(1, 1))
+```
+
+```{r}
+eacf(train.diff)
+```
+
+ACF data hasil diferensiasi masih memuncak di lag 7, 14, 21, dan 28, bahkan setelah diferensiasi. PACF juga signifikan di banyak lag awal. Pola mingguan ini membuat ACF, PACF, maupun EACF tidak menunjuk satu ordo yang jelas.
+
+*(Sesuaikan kalimat tentang EACF dengan tabel yang muncul setelah knit.)*
+
+Karena identifikasi visual sulit, kandidat model dicari dengan mencoba kombinasi p dan q dari 0 sampai 5 (dengan d = 1). Setiap kombinasi dinilai dari AIC dan dari signifikansi parameternya.
+
+```{r}
+kandidat <- data.frame()
+for (p in 0:5) for (q in 0:5) {
+  fit <- try(arima(train.ts, order = c(p, 1, q), method = "ML"), silent = TRUE)
+  if (inherits(fit, "try-error")) next
+  uji <- try(coeftest(fit), silent = TRUE)
+  semua_sig <- if (inherits(uji, "try-error")) NA else all(uji[, 4] < 0.05)
+  kandidat <- rbind(kandidat, data.frame(model = sprintf("ARIMA(%d,1,%d)", p, q),
+                                         AIC = AIC(fit), semua_signifikan = semua_sig))
+}
+head(kandidat[order(kandidat$AIC), ], 8)
+```
+
+## Estimasi Parameter
+
+Model dengan AIC terkecil, ARIMA(5,1,5), memiliki parameter yang tidak signifikan. Model terbaik berikutnya, **ARIMA(4,1,4)**, memiliki AIC yang hampir sama kecil dan seluruh parameternya signifikan, sehingga model inilah yang dipilih.
+
+```{r}
+model.arima <- arima(train.ts, order = c(4, 1, 4), method = "ML")
+model.arima
+coeftest(model.arima)
+```
+
+## Diagnostik Sisaan
+
+```{r, fig.height=7}
+sisa.arima <- residuals(model.arima)
+par(mfrow = c(2, 2))
+plot(sisa.arima, main = "Sisaan ARIMA(4,1,4)", ylab = "Sisaan"); abline(h = 0, col = "red")
+qqnorm(sisa.arima); qqline(sisa.arima, col = "red")
+acf(sisa.arima, lag.max = 35, main = "ACF sisaan")
+pacf(sisa.arima, lag.max = 35, main = "PACF sisaan")
+par(mfrow = c(1, 1))
+```
+
+```{r}
+# H0: sisaan saling bebas (tidak ada autokorelasi)
+Box.test(sisa.arima, lag = 14, type = "Ljung-Box", fitdf = 8)
+```
+
+Model ini **gagal pada asumsi terpenting**. ACF sisaan masih memuncak di lag 7, 14, 21, dan 28, dan uji Ljung-Box menolak $H_0$ dengan nilai-p hampir nol. Artinya, sisaan masih berautokorelasi. ARIMA non-musiman berusaha meniru siklus mingguan dengan banyak suku AR dan MA, tetapi tidak sepenuhnya berhasil. Informasi yang tertinggal di sisaan menandakan model ini belum layak.
+
+# Model ARIMA Musiman (SARIMA)
+
+Masalah tersebut diatasi dengan **SARIMA**, yaitu ARIMA yang memiliki komponen musiman. Notasinya ARIMA$(p,d,q)(P,D,Q)_s$, dengan $s = 7$ untuk pola mingguan. Model ini menghubungkan $Y_t$ tidak hanya dengan hari-hari sebelumnya, tetapi juga dengan hari yang sama pada minggu-minggu sebelumnya.
+
+## Diferensiasi Musiman
+
+```{r}
+train.d7 <- diff(train.ts, lag = 7)   # Y_t - Y_{t-7}
+
+plot(train.d7, col = "steelblue", ylab = expression(Y[t] - Y[t-7]),
+     main = "Data latih setelah diferensiasi musiman (lag 7)")
+abline(h = 0, lty = 2, col = "red")
+
+adf.test(train.d7)
+```
+
+Selisih antara $Y_t$ dan $Y_{t-7}$ (misalnya Senin minggu ini dikurangi Senin minggu lalu) sudah **stasioner** menurut uji ADF. Jadi cukup dilakukan satu kali diferensiasi musiman (**D = 1**) tanpa diferensiasi biasa (**d = 0**).
+
+## Identifikasi Model
+
+```{r, fig.height=7}
+par(mfrow = c(2, 1))
+acf(train.d7, lag.max = 35, main = "ACF data diferensiasi musiman")
+pacf(train.d7, lag.max = 35, main = "PACF data diferensiasi musiman")
+par(mfrow = c(1, 1))
+```
+
+Pola yang terlihat:
+
+- **Bagian musiman (lag 7, 14, 21, …).** ACF signifikan negatif di lag 7 lalu kecil di lag 14 dan 21 (*cuts off*), sedangkan PACF di lag 7 dan 14 menurun perlahan. Pola ini mengarah pada **MA musiman ordo 1 (Q = 1)**, dan komponen **AR musiman (P = 1)** ikut dicoba.
+- **Bagian non-musiman (lag 1–6).** ACF di lag awal menurun perlahan, sedangkan PACF signifikan di beberapa lag awal. Ordo AR antara 1 dan 3 dan ordo MA antara 0 dan 3 menjadi kandidat.
+
+```{r}
+kandidat.s <- data.frame()
+for (p in 0:3) for (q in 0:3) for (P in 0:1) {
+  fit <- try(arima(train.ts, order = c(p, 0, q),
+                   seasonal = list(order = c(P, 1, 1), period = 7), method = "ML"), silent = TRUE)
+  if (inherits(fit, "try-error")) next
+  uji <- try(coeftest(fit), silent = TRUE)
+  semua_sig <- if (inherits(uji, "try-error")) NA else all(uji[, 4] < 0.05)
+  kandidat.s <- rbind(kandidat.s,
+    data.frame(model = sprintf("ARIMA(%d,0,%d)(%d,1,1)7", p, q, P),
+               AIC = AIC(fit), semua_signifikan = semua_sig))
+}
+head(kandidat.s[order(kandidat.s$AIC), ], 8)
+```
+
+## Estimasi Parameter
+
+Model dengan AIC terkecil sekaligus seluruh parameternya signifikan adalah **ARIMA(3,0,1)(1,1,1)$_7$**.
+
+```{r}
+model.sarima <- arima(train.ts, order = c(3, 0, 1),
+                      seasonal = list(order = c(1, 1, 1), period = 7), method = "ML")
+model.sarima
+coeftest(model.sarima)
+```
+
+Bentuk modelnya, dengan $B$ sebagai operator *backshift* ($BY_t = Y_{t-1}$):
+
+$$
+(1 - \phi_1 B - \phi_2 B^2 - \phi_3 B^3)(1 - \Phi_1 B^7)(1 - B^7)\,Y_t = (1 + \theta_1 B)(1 + \Theta_1 B^7)\,e_t
+$$
+
+dengan $\hat\phi_1 =$ `r round(coef(model.sarima)[1], 3)`, $\hat\phi_2 =$ `r round(coef(model.sarima)[2], 3)`, $\hat\phi_3 =$ `r round(coef(model.sarima)[3], 3)`, $\hat\theta_1 =$ `r round(coef(model.sarima)[4], 3)`, $\hat\Phi_1 =$ `r round(coef(model.sarima)[5], 3)`, dan $\hat\Theta_1 =$ `r round(coef(model.sarima)[6], 3)`. Tanda koefisien MA mengikuti konvensi tanda plus pada fungsi `arima()` di R.
+
+## Uji Overfitting
+
+Untuk memastikan model tidak kekurangan parameter, ordonya dinaikkan satu per satu. Jika parameter tambahan tidak signifikan, model awal sudah cukup.
+
+```{r}
+# Menambah ordo MA non-musiman: (3,0,2)(1,1,1)7
+coeftest(arima(train.ts, order = c(3, 0, 2),
+               seasonal = list(order = c(1, 1, 1), period = 7), method = "ML"))
+
+# Menambah ordo AR musiman: (3,0,1)(2,1,1)7
+coeftest(arima(train.ts, order = c(3, 0, 1),
+               seasonal = list(order = c(2, 1, 1), period = 7), method = "ML"))
+```
+
+Pada kedua model *overfitting*, parameter tambahan ($\theta_2$ dan $\Phi_2$) tidak signifikan. Dengan demikian, ARIMA(3,0,1)(1,1,1)$_7$ sudah memadai.
+
+## Diagnostik Sisaan
+
+```{r, fig.height=7}
+sisa.sarima <- residuals(model.sarima)
+par(mfrow = c(2, 2))
+plot(sisa.sarima, main = "Sisaan SARIMA", ylab = "Sisaan"); abline(h = 0, col = "red")
+qqnorm(sisa.sarima); qqline(sisa.sarima, col = "red")
+acf(sisa.sarima, lag.max = 35, main = "ACF sisaan")
+pacf(sisa.sarima, lag.max = 35, main = "PACF sisaan")
+par(mfrow = c(1, 1))
+```
+
+```{r}
+# Sisaan saling bebas: H0 = tidak ada autokorelasi
+Box.test(sisa.sarima, lag = 14, type = "Ljung-Box", fitdf = 6)
+Box.test(sisa.sarima, lag = 21, type = "Ljung-Box", fitdf = 6)
+
+# Nilai tengah sisaan nol: H0 = rataan sisaan = 0
+t.test(sisa.sarima, mu = 0)
+
+# Normalitas: H0 = sisaan menyebar normal
+shapiro.test(sisa.sarima)
+```
+
+Hasil diagnostik SARIMA:
+
+- **Kebebasan sisaan terpenuhi.** Uji Ljung-Box tidak menolak $H_0$ (nilai-p jauh di atas 0,05), dan puncak di lag 7, 14, 21 yang tadinya muncul pada ARIMA non-musiman sudah hilang dari ACF sisaan.
+- **Rataan sisaan nol terpenuhi** berdasarkan uji-t.
+- **Normalitas tidak terpenuhi.** Plot Q-Q menunjukkan ekor yang panjang. Penyebabnya adalah beberapa kejadian luar biasa yang tidak bisa diramalkan oleh model mana pun, seperti badai musim dingin Januari 2026 dan hari raya Thanksgiving. Pelanggaran ini tidak memengaruhi nilai ramalan titik, tetapi membuat selang ramalan (*prediction interval*) kurang akurat, terutama pada hari-hari ekstrem.
+
+Ada satu catatan teknis: $\hat\Theta_1 \approx -1$, yang berarti komponen MA musiman berada tepat di batas *invertibility*. Kondisi ini biasanya menandakan bahwa pola mingguannya **tetap** (deterministik), bukan berubah-ubah dari minggu ke minggu. Diferensiasi musiman lalu "dibatalkan" oleh suku $\Theta_1$. Model tetap dapat dipakai untuk meramal, tetapi pendekatan alternatif seperti ARIMA dengan peubah *dummy* hari layak dicoba sebagai pengembangan.
+
+# Perbandingan Ketepatan Ramalan
+
+```{r}
+fc.arima  <- predict(model.arima,  n.ahead = h)
+fc.sarima <- predict(model.sarima, n.ahead = h)
+
+MAPE <- function(aktual, ramalan) mean(abs((aktual - ramalan) / aktual)) * 100
+RMSE <- function(aktual, ramalan) sqrt(mean((aktual - ramalan)^2))
+
+perbandingan <- data.frame(
+  Model = c("ARIMA(4,1,4)", "ARIMA(3,0,1)(1,1,1)7"),
+  AIC   = c(AIC(model.arima), AIC(model.sarima)),
+  Ljung_Box_p = c(Box.test(sisa.arima, 14, "Ljung-Box", fitdf = 8)$p.value,
+                  Box.test(sisa.sarima, 14, "Ljung-Box", fitdf = 6)$p.value),
+  MAPE_uji = c(MAPE(test, fc.arima$pred), MAPE(test, fc.sarima$pred)),
+  RMSE_uji_ribu = c(RMSE(test, fc.arima$pred), RMSE(test, fc.sarima$pred)) * 1000)
+perbandingan$AIC <- round(perbandingan$AIC, 2)
+perbandingan$Ljung_Box_p <- round(perbandingan$Ljung_Box_p, 4)
+perbandingan$MAPE_uji <- round(perbandingan$MAPE_uji, 2)
+perbandingan$RMSE_uji_ribu <- round(perbandingan$RMSE_uji_ribu, 1)
+perbandingan
+```
+
+```{r}
+tgl_uji <- data$Tanggal[(n_train + 1):nrow(data)]
+plot(tgl_uji, test, type = "l", lwd = 2, col = "black",
+     ylim = range(test, fc.arima$pred, fc.sarima$pred),
+     xlab = "Tanggal", ylab = "Penumpang (juta orang)",
+     main = "Data uji: aktual vs ramalan")
+lines(tgl_uji, fc.arima$pred,  col = "orange", lwd = 2)
+lines(tgl_uji, fc.sarima$pred, col = "blue",   lwd = 2)
+legend("bottomleft", c("Aktual", "ARIMA(4,1,4)", "SARIMA(3,0,1)(1,1,1)7"),
+       col = c("black", "orange", "blue"), lwd = 2, cex = 0.8, bty = "n")
+```
+
+Kedua model menghasilkan MAPE yang hampir sama, sekitar 6,5%. Artinya, ramalan rata-rata meleset sekitar 6,5% dari jumlah penumpang sebenarnya, dengan RMSE sekitar 200 ribu orang per hari. Meski begitu, model yang dipilih adalah **SARIMA**, dengan tiga alasan:
+
+1. SARIMA lolos uji kebebasan sisaan, sedangkan ARIMA non-musiman tidak. Model dengan sisaan berautokorelasi tidak layak dipakai, walaupun MAPE-nya tampak bagus.
+2. SARIMA lebih hemat parameter (6 parameter, dibanding 8 pada ARIMA(4,1,4)) dan memiliki AIC yang jauh lebih kecil. Perbandingan AIC ini hanya bersifat indikatif, karena kedua model memakai bentuk diferensiasi yang berbeda.
+3. ARIMA(4,1,4) sebenarnya meniru siklus mingguan lewat akar AR kompleks yang modulusnya hampir tepat 1, sehingga model ini berada di ambang tidak stasioner (lihat perhitungan akar di bawah). Model seperti ini rapuh, karena sedikit perubahan data dapat mengubah perilakunya secara drastis. SARIMA menangani pola mingguan secara langsung lewat komponen musimannya.
+
+```{r}
+akar.ar <- polyroot(c(1, -coef(model.arima)[1:4]))
+data.frame(modulus = round(Mod(akar.ar), 4),
+           periode_hari = round(2 * pi / abs(Arg(akar.ar)), 2))
+```
+
+Kedua model juga sama-sama gagal menangkap kenaikan musim panas (Juni–Juli). Hal ini wajar, karena data latih baru mencakup satu kali musim panas, sehingga pola musiman tahunan belum bisa dipelajari oleh model.
+
+# Interpretasi Model
+
+Model akhir **ARIMA(3,0,1)(1,1,1)$_7$** dapat dibaca sebagai berikut:
+
+- **Diferensiasi musiman ($D = 1$, $s = 7$).** Model ini tidak meramal jumlah penumpang secara langsung, melainkan **perubahannya dibanding hari yang sama minggu lalu**. Pendekatan ini masuk akal, karena hari Selasa lebih tepat dibandingkan dengan Selasa minggu lalu daripada dengan Senin kemarin.
+- **Komponen AR non-musiman ($\phi_1, \phi_2, \phi_3$).** Perubahan mingguan pada hari ini dipengaruhi perubahan mingguan pada tiga hari sebelumnya. $\hat\phi_1 \approx$ `r round(coef(model.sarima)[1], 2)` menunjukkan efek "momentum": jika kemarin lebih ramai dari minggu lalu, hari ini cenderung juga lebih ramai. Efek ini terjadi, misalnya, saat liburan sekolah mulai atau menjelang hari raya.
+- **Komponen AR musiman ($\Phi_1 \approx$ `r round(coef(model.sarima)[5], 2)`).** Perubahan pada minggu lalu masih sedikit terbawa ke minggu ini.
+- **Komponen MA ($\theta_1$ dan $\Theta_1$).** Kedua komponen ini mengoreksi ramalan berdasarkan kesalahan ramalan sehari dan seminggu sebelumnya, sehingga lonjakan sesaat tidak terbawa terlalu jauh.
+
+# Peramalan ke Depan
+
+Model akhir diestimasi ulang menggunakan seluruh data (501 hari), lalu dipakai untuk meramal 30 hari ke depan.
+
+```{r}
+model.final <- arima(y, order = c(3, 0, 1),
+                     seasonal = list(order = c(1, 1, 1), period = 7), method = "ML")
+fc.final <- predict(model.final, n.ahead = 30)
+
+tgl_depan <- seq(max(data$Tanggal) + 1, by = "day", length.out = 30)
+ramalan <- data.frame(
+  Tanggal = tgl_depan,
+  Hari    = c("Minggu", urutan_hari[1:6])[as.POSIXlt(tgl_depan)$wday + 1],
+  Ramalan_juta = round(as.numeric(fc.final$pred), 3),
+  Batas_bawah  = round(as.numeric(fc.final$pred - 1.96 * fc.final$se), 3),
+  Batas_atas   = round(as.numeric(fc.final$pred + 1.96 * fc.final$se), 3))
+ramalan
+```
+
+```{r}
+idx <- (nrow(data) - 90):nrow(data)
+plot(data$Tanggal[idx], data$Juta[idx], type = "l", col = "black", lwd = 1.5,
+     xlim = c(data$Tanggal[min(idx)], max(tgl_depan)),
+     ylim = range(data$Juta[idx], ramalan$Batas_bawah, ramalan$Batas_atas),
+     xlab = "Tanggal", ylab = "Penumpang (juta orang)",
+     main = "Ramalan 30 hari ke depan dengan selang 95%")
+polygon(c(tgl_depan, rev(tgl_depan)), c(ramalan$Batas_bawah, rev(ramalan$Batas_atas)),
+        col = adjustcolor("blue", 0.15), border = NA)
+lines(tgl_depan, ramalan$Ramalan_juta, col = "blue", lwd = 2)
+```
+
+Rata-rata ramalan selama 30 hari ke depan adalah `r round(mean(ramalan$Ramalan_juta), 2)` juta penumpang per hari, dengan pola mingguan yang tetap terjaga. Selang ramalan makin melebar seiring jarak ramalan bertambah, yang mencerminkan ketidakpastian yang makin besar. Model ini tidak mengenal hari libur nasional (misalnya Labor Day pada 7 September 2026), sehingga lonjakan di sekitar hari libur kemungkinan tidak tertangkap.
+
+# Apakah Konflik AS-Iran Memengaruhi Jumlah Penumpang?
+
+Untuk menjawab pertanyaan ini, model yang sama diestimasi hanya dengan data **sebelum** konflik (sampai 27 Februari 2026). Model itu lalu dipakai meramal 28 hari pertama setelah konflik dimulai. Jika konflik menurunkan jumlah penumpang, nilai aktual seharusnya jatuh di bawah ramalan.
+
+```{r}
+k <- which(data$Tanggal == as.Date("2026-02-27"))
+model.pra <- arima(y[1:k], order = c(3, 0, 1),
+                   seasonal = list(order = c(1, 1, 1), period = 7), method = "ML")
+fc.pra <- predict(model.pra, n.ahead = 28)
+
+aktual.pasca <- data$Juta[(k + 1):(k + 28)]
+bawah <- fc.pra$pred - 1.96 * fc.pra$se
+atas  <- fc.pra$pred + 1.96 * fc.pra$se
+
+cat("Proporsi hari yang berada di dalam selang 95%:",
+    mean(aktual.pasca >= bawah & aktual.pasca <= atas), "\n")
+cat("Rata-rata selisih aktual terhadap ramalan (%):",
+    round(mean((aktual.pasca - fc.pra$pred) / fc.pra$pred) * 100, 2), "\n")
+
+tgl_pasca <- data$Tanggal[(k + 1):(k + 28)]
+plot(tgl_pasca, aktual.pasca, type = "b", pch = 16, lwd = 2,
+     ylim = range(bawah, atas, aktual.pasca),
+     xlab = "Tanggal", ylab = "Penumpang (juta orang)",
+     main = "28 hari setelah konflik: aktual vs ramalan model pra-konflik")
+polygon(c(tgl_pasca, rev(tgl_pasca)), c(bawah, rev(atas)),
+        col = adjustcolor("blue", 0.15), border = NA)
+lines(tgl_pasca, fc.pra$pred, col = "blue", lwd = 2)
+legend("bottomright", c("Aktual", "Ramalan pra-konflik", "Selang 95%"),
+       col = c("black", "blue", adjustcolor("blue", 0.3)), lwd = c(2, 2, 8), bty = "n")
+```
+
+Seluruh nilai aktual berada di dalam selang ramalan 95%. Rata-rata jumlah penumpang justru sedikit **di atas** ramalan, bukan di bawahnya. Jadi data ini **tidak menunjukkan penurunan jumlah penumpang** di bandara AS setelah konflik dimulai. Kemungkinan besar penyebabnya adalah sebagian besar penumpang yang diperiksa TSA merupakan penumpang domestik, sehingga gangguan rute ke Timur Tengah hanya menyentuh sebagian kecil lalu lintas.
+
+Kesimpulan ini perlu dibaca dengan hati-hati. Maret juga merupakan musim liburan musim semi (*spring break*) di AS, sementara data latih belum mencakup bulan Maret tahun sebelumnya. Akibatnya, kenaikan musiman bisa saja menutupi dampak konflik yang kecil. Kesimpulan yang tepat adalah "tidak ada bukti penurunan", bukan "konflik terbukti tidak berpengaruh".
+
+# Kesimpulan
+
+1. Jumlah penumpang harian di *checkpoint* TSA memiliki **pola mingguan yang sangat kuat**, dengan Selasa, Rabu, dan Sabtu sebagai hari tersepi. Data aslinya tidak stasioner.
+2. ARIMA non-musiman terbaik, ARIMA(4,1,4), **tidak layak** karena sisaannya masih mengandung autokorelasi mingguan.
+3. Model terbaik adalah **ARIMA(3,0,1)(1,1,1)$_7$**. Seluruh parameternya signifikan, sisaannya saling bebas, dan MAPE pada data uji sekitar `r round(MAPE(test, fc.sarima$pred), 1)`%. Asumsi normalitas sisaan tidak terpenuhi karena adanya kejadian ekstrem seperti badai musim dingin dan hari raya.
+4. Konflik AS-Iran yang dimulai akhir Februari 2026 **tidak terlihat menurunkan** jumlah penumpang di bandara AS dalam 28 hari pertamanya.
+5. **Keterbatasan.** Model ini hanya meramal permintaan (jumlah penumpang). Model ini tidak dapat menilai apakah kapasitas bandara mencukupi, karena data kapasitas, demografi, dan ekonomi tidak dianalisis. Data yang hanya sekitar 16 bulan juga membuat pola musiman tahunan belum bisa dimodelkan. Pengembangan selanjutnya dapat memakai data beberapa tahun, menambahkan peubah *dummy* untuk hari libur, atau membandingkan ramalan dengan data kapasitas bandara.
