@@ -1,0 +1,297 @@
+---
+title: "Tugas Pertemuan 3: Regresi dengan Peubah Lag"
+author: "Zahraan Karim Hasan (M0401241133)"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  rmdformats::readthedown
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE)
+```
+
+# Library
+
+```{r}
+library(dLagM)      
+library(dynlm)      
+library(MLmetrics)  
+library(lmtest)    
+library(car)
+```
+
+# Data
+
+
+```{r}
+data <- read.csv("C:\\Users\\ASUS\\Downloads\\NewDelhi_Air_quality.csv")
+data <- data[, c("AQI", "CO")]   # ambil peubah yang dipakai saja
+
+# 57 jam pertama untuk membangun model, 15 jam terakhir untuk menguji ramalan
+train <- data[1:57, ]
+test  <- data[58:72, ]
+
+train.ts <- ts(train)
+test.ts  <- ts(test)
+data.ts  <- ts(data)
+
+str(data)
+```
+
+Hanya kolom AQI dan CO yang diambil. Alasannya, kolom lain bertipe teks (misalnya `datetime`) dan akan ikut berubah menjadi angka yang tidak bermakna ketika data diubah ke objek `ts()`.
+
+```{r, fig.height=6}
+par(mfrow = c(2, 1), mar = c(4, 4, 2, 1))
+plot(data.ts[, "AQI"], type = "l", col = "darkred", lwd = 2,
+     xlab = "Jam ke-", ylab = "AQI", main = "Pergerakan AQI per jam")
+abline(v = 57.5, lty = 2)
+plot(data.ts[, "CO"], type = "l", col = "steelblue", lwd = 2,
+     xlab = "Jam ke-", ylab = "CO", main = "Pergerakan CO per jam")
+abline(v = 57.5, lty = 2)
+```
+
+Garis putus-putus menandai batas antara data latih dan data uji. Pola naik-turun AQI dan CO tampak bergerak beriringan, dan inilah yang mendasari pemakaian CO sebagai peubah penjelas.
+
+# Model Koyck
+
+Model Koyck menganggap pengaruh X menyusut secara geometris dari waktu ke waktu dan tidak pernah benar-benar hilang (lag tak hingga). Bentuk tak hingga ini disederhanakan dengan memasukkan $Y_{t-1}$ ke dalam model, sehingga yang diduga cukup tiga parameter: $\alpha$, $\beta_0$, dan $\lambda$.
+
+## Pemodelan
+
+```{r}
+model.koyck <- koyckDlm(x = train$CO, y = train$AQI)
+summary(model.koyck)
+```
+
+```{r}
+# Model yang sama dengan dynlm, dipakai untuk uji asumsi
+koyck_lm <- dynlm(AQI ~ CO + L(AQI, 1), data = train.ts)
+summary(koyck_lm)
+```
+
+Hampir seluruh variasi AQI pada model ini dijelaskan oleh AQI satu jam sebelumnya (koefisien $Y_{t-1}$ sekitar `r round(coef(koyck_lm)[3], 3)` dan signifikan). Sebaliknya, koefisien CO sangat kecil dan tidak signifikan. Artinya, model Koyck lebih banyak "mengikuti" nilai AQI sebelumnya daripada memanfaatkan informasi dari CO.
+
+## Peramalan
+
+```{r}
+fore.koyck <- forecast(model = model.koyck, x = test$CO, h = 15)
+fore.koyck
+```
+
+## Akurasi
+
+```{r}
+mape.koyck <- MAPE(fore.koyck$forecasts, test$AQI)
+dev.koyck  <- deviance(koyck_lm)
+cat("MAPE Koyck     :", mape.koyck, "\n")
+cat("Deviance Koyck :", dev.koyck, "\n")
+```
+
+# Distributed Lag Model (DLM) dengan Lag 2
+
+Berbeda dengan Koyck, DLM membatasi pengaruh X hanya sampai lag tertentu. Pada bagian ini lag ditetapkan sebesar 2, sehingga AQI pada jam ke-$t$ dimodelkan dari CO pada jam ke-$t$, $t-1$, dan $t-2$.
+
+## Pemodelan
+
+```{r}
+model.dlm2 <- dlm(x = train$CO, y = train$AQI, q = 2)
+summary(model.dlm2)
+```
+
+```{r}
+dlm2_lm <- dynlm(AQI ~ L(CO, 0:2), data = train.ts)
+summary(dlm2_lm)
+```
+
+Dari ketiga koefisien CO, hanya CO pada jam yang sama ($x_t$) yang signifikan pada taraf 5%. CO satu dan dua jam sebelumnya tidak memberi pengaruh yang berarti setelah $x_t$ masuk ke model.
+
+## Peramalan
+
+```{r}
+fore.dlm2 <- forecast(model = model.dlm2, x = test$CO, h = 15)
+fore.dlm2
+```
+
+## Akurasi
+
+```{r}
+mape.dlm2 <- MAPE(fore.dlm2$forecasts, test$AQI)
+dev.dlm2  <- deviance(dlm2_lm)
+cat("MAPE DLM (lag 2)     :", mape.dlm2, "\n")
+cat("Deviance DLM (lag 2) :", dev.dlm2, "\n")
+```
+
+# DLM dengan Lag Optimum
+
+## Penentuan Lag Optimum
+
+Lag optimum dicari dengan mencoba lag 1 sampai 10 pada data latih, lalu memilih lag dengan AIC terkecil.
+
+```{r}
+finiteDLMauto(formula = AQI ~ CO, data = train,
+              q.min = 1, q.max = 10,
+              model.type = "dlm", error.type = "AIC", trace = TRUE)
+```
+
+AIC terkecil diperoleh pada **q = 10**.
+
+Catatan: setiap tambahan satu lag membuat satu observasi awal terbuang. Akibatnya, AIC di tabel ini dihitung dari jumlah observasi yang berbeda-beda, sehingga cenderung terus mengecil seiring lag bertambah. Hal ini menjelaskan mengapa lag optimum jatuh tepat pada batas atas pencarian (q = 10).
+
+## Pemodelan
+
+```{r}
+model.dlm.opt <- dlm(x = train$CO, y = train$AQI, q = 10)
+summary(model.dlm.opt)
+```
+
+```{r}
+dlm_lm <- dynlm(AQI ~ L(CO, 0:10), data = train.ts)
+summary(dlm_lm)
+```
+
+Pola yang muncul mirip dengan DLM lag 2: pengaruh CO paling nyata pada jam yang sama, sementara lag-lag selanjutnya umumnya tidak signifikan.
+
+## Peramalan
+
+```{r}
+fore.dlm.opt <- forecast(model = model.dlm.opt, x = test$CO, h = 15)
+fore.dlm.opt
+```
+
+## Akurasi
+
+```{r}
+mape.dlm.opt <- MAPE(fore.dlm.opt$forecasts, test$AQI)
+dev.dlm      <- deviance(dlm_lm)
+cat("MAPE DLM optimum     :", mape.dlm.opt, "\n")
+cat("Deviance DLM optimum :", dev.dlm, "\n")
+```
+
+# Autoregressive Distributed Lag (ARDL)
+
+ARDL menggabungkan dua sumber informasi sekaligus, yaitu lag dari peubah penjelas (CO) dan lag dari peubah respons itu sendiri (AQI). Dalam fungsi `ardlDlm()`, **p** adalah banyaknya lag X dan **q** adalah banyaknya lag Y.
+
+## Penentuan Lag Optimum
+
+```{r}
+model.ardl.opt <- ardlBoundOrders(data = train, ic = "AIC", formula = AQI ~ CO)
+
+p_opt <- as.numeric(model.ardl.opt$p)   # lag CO (X)
+q_opt <- as.numeric(model.ardl.opt$q)   # lag AQI (Y)
+data.frame("Lag_X_opt(p)" = p_opt, "Lag_Y_opt(q)" = q_opt,
+           "AIC" = model.ardl.opt$min.Stat, check.names = FALSE)
+```
+
+Pencarian lag hanya dilakukan pada data latih supaya informasi dari data uji tidak ikut menentukan model. Hasilnya, kombinasi terbaik adalah **p = `r p_opt`** dan **q = `r q_opt`**.
+
+## Pemodelan
+
+```{r}
+model.ardl <- ardlDlm(formula = AQI ~ CO, data = train, p = p_opt, q = q_opt)
+summary(model.ardl)
+```
+
+```{r}
+# Padanan dynlm: p untuk lag CO, q untuk lag AQI
+ardl_lm <- dynlm(AQI ~ L(CO, 0:p_opt) + L(AQI, 1:q_opt), data = train.ts)
+summary(ardl_lm)
+```
+
+Nilai $R^2$ model ini sangat tinggi, tetapi hampir tidak ada koefisien yang signifikan secara individu. Penyebabnya, model ini menduga `r length(coef(ardl_lm))` parameter dari hanya `r nobs(ardl_lm)` observasi, sehingga derajat bebas galatnya tinggal `r df.residual(ardl_lm)`. Kondisi ini merupakan tanda model terlalu kompleks (*overfitting*) untuk ukuran data yang tersedia.
+
+## Peramalan
+
+```{r}
+fore.ardl <- forecast(model = model.ardl, x = test$CO, h = 15)
+fore.ardl
+```
+
+## Akurasi
+
+```{r}
+mape.ardl <- MAPE(fore.ardl$forecasts, test$AQI)
+dev.ardl  <- deviance(ardl_lm)
+cat("MAPE ARDL     :", mape.ardl, "\n")
+cat("Deviance ARDL :", dev.ardl, "\n")
+```
+
+# Uji Asumsi Sisaan
+
+Uji asumsi dilakukan pada keempat model menggunakan taraf nyata 5%.
+
+```{r}
+daftar_model <- list("Koyck" = koyck_lm, "DLM lag 2" = dlm2_lm,
+                     "DLM optimum" = dlm_lm, "ARDL optimum" = ardl_lm)
+
+uji <- t(sapply(daftar_model, function(m) c(
+  "Durbin-Watson"   = unname(dwtest(m)$p.value),
+  "Breusch-Godfrey" = unname(bgtest(m, order = 1)$p.value),
+  "Breusch-Pagan"   = unname(bptest(m)$p.value),
+  "Shapiro-Wilk"    = unname(shapiro.test(residuals(m))$p.value))))
+round(uji, 4)
+```
+
+Hipotesis nol untuk masing-masing uji:
+
+- **Durbin-Watson** dan **Breusch-Godfrey**: tidak ada autokorelasi pada sisaan.
+- **Breusch-Pagan**: ragam sisaan homogen.
+- **Shapiro-Wilk**: sisaan berdistribusi normal.
+
+Uji Breusch-Godfrey ditambahkan karena model Koyck dan ARDL memuat lag dari Y sebagai peubah penjelas. Pada model seperti ini, statistik Durbin-Watson cenderung condong ke angka 2, sehingga uji DW bisa gagal mendeteksi autokorelasi yang sebenarnya ada.
+
+Ringkasan hasilnya:
+
+- **Koyck**: autokorelasi terdeteksi oleh kedua uji (p < 0,05). Asumsi kehomogenan ragam dan normalitas terpenuhi.
+- **DLM lag 2**: tidak satu pun asumsi terpenuhi. Sisaannya berautokorelasi, ragamnya tidak homogen, dan distribusinya tidak normal.
+- **DLM optimum**: masih ada autokorelasi, tetapi ragam sisaannya homogen dan distribusinya normal.
+- **ARDL optimum**: uji DW tidak menolak H0, tetapi uji Breusch-Godfrey menolak H0 (p = `r round(uji["ARDL optimum", "Breusch-Godfrey"], 4)`). Karena uji BG lebih tepat untuk model yang memuat lag Y, model ini juga belum sepenuhnya bebas dari autokorelasi. Asumsi kehomogenan ragam dan normalitas terpenuhi.
+
+Jadi, tidak ada satu model pun yang lolos semua asumsi. Masalah yang muncul di semua model adalah autokorelasi, dan hal ini wajar karena data diamati setiap jam sehingga nilai yang berdekatan saling terkait.
+
+# Perbandingan Model
+
+## Akurasi
+
+```{r}
+akurasi <- data.frame(
+  MAPE     = c(mape.koyck, mape.dlm2, mape.dlm.opt, mape.ardl),
+  Deviance = c(dev.koyck, dev.dlm2, dev.dlm, dev.ardl),
+  n_obs    = sapply(daftar_model, nobs),
+  row.names = c("Koyck", "DLM lag 2", "DLM optimum (10)",
+                paste0("ARDL (", p_opt, ",", q_opt, ")")))
+round(akurasi, 4)
+```
+
+MAPE dihitung dari data uji, sehingga mencerminkan kemampuan model meramal data yang belum pernah dilihatnya. Berdasarkan MAPE, urutan model dari yang terbaik adalah ARDL, DLM optimum, DLM lag 2, lalu Koyck.
+
+Deviance dihitung dari data latih dan bergantung pada banyaknya observasi yang dipakai tiap model (lihat kolom `n_obs`). Karena itu, deviance tidak dapat dibandingkan secara adil antarmodel. Nilai deviance ARDL yang paling kecil sebagian besar disebabkan oleh jumlah parameternya yang banyak, bukan karena modelnya benar-benar paling baik.
+
+## Visualisasi
+
+```{r}
+jam_uji <- 58:72
+rentang <- range(test$AQI, fore.koyck$forecasts, fore.dlm2$forecasts,
+                 fore.dlm.opt$forecasts, fore.ardl$forecasts)
+
+plot(jam_uji, test$AQI, type = "b", lwd = 2, pch = 1, col = "black",
+     ylim = rentang, xlab = "Jam ke-", ylab = "AQI",
+     main = "AQI aktual vs hasil ramalan pada data uji")
+lines(jam_uji, fore.koyck$forecasts,   type = "b", col = "red",       pch = 16)
+lines(jam_uji, fore.dlm2$forecasts,    type = "b", col = "orange",    pch = 15)
+lines(jam_uji, fore.dlm.opt$forecasts, type = "b", col = "blue",      pch = 17)
+lines(jam_uji, fore.ardl$forecasts,    type = "b", col = "darkgreen", pch = 18)
+legend("bottomright", cex = 0.8, lty = 1,
+       legend = c("Aktual", "Koyck", "DLM lag 2", "DLM optimum",
+                  paste0("ARDL (", p_opt, ",", q_opt, ")")),
+       col = c("black", "red", "orange", "blue", "darkgreen"),
+       pch = c(1, 16, 15, 17, 18))
+```
+
+Pada data uji, AQI sempat turun cukup dalam lalu naik kembali. Ramalan ARDL dan DLM optimum mampu mengikuti pola naik-turun tersebut, meskipun saat AQI berada di titik terendah (jam 62–63) semua model masih meramal di atas nilai aktual. Sebaliknya, ramalan Koyck nyaris mendatar. Hal ini sejalan dengan hasil pemodelan sebelumnya: model Koyck hampir tidak memanfaatkan informasi CO, sehingga ramalannya hanya bertumpu pada nilai AQI terakhir.
+
+# Kesimpulan
+
+1. **Lag optimum.** DLM optimum diperoleh pada q = 10, sedangkan ARDL optimum diperoleh pada p = `r p_opt` (lag CO) dan q = `r q_opt` (lag AQI). Model Koyck tidak memerlukan penentuan lag karena pengaruh lag tak hingga sudah diringkas melalui $Y_{t-1}$. DLM lag 2 dipakai sebagai pembanding dengan lag yang ditetapkan sejak awal.
+2. **Asumsi.** Tidak ada model yang lolos semua uji asumsi. Masalah yang muncul di semua model adalah autokorelasi. DLM lag 2 merupakan model terlemah karena melanggar ketiga asumsi sekaligus.
+3. **Akurasi.** ARDL memberikan MAPE terkecil (`r round(100*mape.ardl, 2)`%), disusul DLM optimum (`r round(100*mape.dlm.opt, 2)`%), DLM lag 2 (`r round(100*mape.dlm2, 2)`%), dan Koyck (`r round(100*mape.koyck, 2)`%). Dari sisi ketepatan ramalan, ARDL adalah model terbaik.
+4. **Catatan.** Keunggulan ARDL perlu dibaca dengan hati-hati. Model ini memuat `r length(coef(ardl_lm))` parameter untuk `r nobs(ardl_lm)` observasi, sehingga sangat rentan *overfitting*. Sebagai alternatif yang lebih hemat parameter, DLM optimum dapat dipertimbangkan, karena akurasinya tidak jauh berbeda dan asumsi kehomogenan ragam serta normalitasnya terpenuhi.
